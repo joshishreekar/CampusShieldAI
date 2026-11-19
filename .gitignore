@@ -1,0 +1,45 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Uploaded evidence and generated files
+backend/uploads/
+uploads/
+
+# Database files
+*.db
+*.sqlite3
+
+# AI model files
+*.pt
+*.onnx
+
+# Frontend
+node_modules/
+dist/
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Exclude old development backups
+*.backup
+*.vite-backup
+*.d9_backup
+*.c1_backup
+*.security-backup
+backend/app/services/camera_runtime_before_yolo.py
+
+# Include the YOLOv8 model required by CampusShield
+!ai_engine/models/yolov8n.onnx

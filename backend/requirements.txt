@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+psycopg[binary]
+alembic
+pydantic-settings
+python-multipart
+pwdlib[argon2]
+PyJWT==2.15.1
+email-validator
+opencv-python-headless>=5.1.0,<6.0.0
+# Testing dependencies
+pytest
+httpx
+slowapi==0.1.10
