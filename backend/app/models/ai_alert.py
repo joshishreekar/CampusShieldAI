@@ -20,7 +20,8 @@ class AIAlert(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "alert_type IN ('crowd')",
+            "alert_type IN ('crowd', 'fire', 'smoke', "
+            "'fighting', 'electrical_hazard', 'fall')",
             name="ck_ai_alerts_alert_type",
         ),
         CheckConstraint(
@@ -110,3 +111,4 @@ class AIAlert(Base):
         server_default=func.now(),
         nullable=False,
     )
+

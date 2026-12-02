@@ -26,6 +26,19 @@ function formatDate(value) {
   return new Date(value).toLocaleString();
 }
 
+function formatAlertType(type) {
+  const labels = {
+    crowd: "Crowd Threshold Alert",
+    fire: "Fire Detection Alert",
+    smoke: "Smoke Detection Alert",
+    fighting: "Possible Fighting Detected",
+    electrical_hazard: "Possible Electrical Hazard",
+    fall: "Possible Fall Detected",
+  };
+
+  return labels[type] || "AI Safety Alert";
+}
+
 function StatusBadge({ status }) {
   const styles = {
     pending: "bg-amber-100 text-amber-800",
@@ -177,7 +190,7 @@ export default function AIAlertsSection() {
           </h2>
 
           <p className="mt-1 text-sm text-slate-600">
-            Review AI-generated crowd alerts and verify them before
+            Review AI-generated safety alerts and verify them before
             any further action.
           </p>
         </div>
@@ -317,7 +330,7 @@ export default function AIAlertsSection() {
                   </div>
 
                   <h3 className="text-lg font-bold text-slate-900">
-                    Crowd Threshold Alert
+                    {formatAlertType(alert.alert_type)}
                   </h3>
 
                   <p className="mt-1 text-sm text-slate-600">
@@ -337,30 +350,26 @@ export default function AIAlertsSection() {
               </div>
 
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {alert.alert_type === "crowd" && (
+                  <> 
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <p className="text-xs text-slate-500">People detected</p>
+                      <p className="mt-1 text-xl font-bold text-slate-900">
+                        {alert.detected_count}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <p className="text-xs text-slate-500">Configured threshold</p>
+                      <p className="mt-1 text-xl font-bold text-slate-900">
+                        {alert.threshold}
+                      </p>
+                    </div>
+                  </>
+                )}
                 <div className="rounded-xl bg-slate-50 p-3">
-                  <p className="text-xs text-slate-500">
-                    People detected
-                  </p>
-                  <p className="mt-1 text-xl font-bold text-slate-900">
-                    {alert.detected_count}
-                  </p>
-                </div>
-
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <p className="text-xs text-slate-500">
-                    Configured threshold
-                  </p>
-                  <p className="mt-1 text-xl font-bold text-slate-900">
-                    {alert.threshold}
-                  </p>
-                </div>
-
-                <div className="rounded-xl bg-slate-50 p-3">
-                  <p className="text-xs text-slate-500">
-                    Alert type
-                  </p>
-                  <p className="mt-1 font-bold capitalize text-slate-900">
-                    {alert.alert_type}
+                  <p className="text-xs text-slate-500">Alert category</p>
+                  <p className="mt-1 font-bold text-slate-900">
+                    {formatAlertType(alert.alert_type)}
                   </p>
                 </div>
               </div>
@@ -425,13 +434,21 @@ export default function AIAlertsSection() {
               <div className="rounded-xl bg-slate-50 p-4">
                 <div className="flex flex-wrap gap-5 text-sm">
                   <span>
-                    Detected:{" "}
-                    <strong>{selectedAlert.detected_count}</strong>
+                    Alert category:{" "}
+                    <strong>{formatAlertType(selectedAlert.alert_type)}</strong>
                   </span>
-                  <span>
-                    Threshold:{" "}
-                    <strong>{selectedAlert.threshold}</strong>
-                  </span>
+                  {selectedAlert.alert_type === "crowd" && (
+                    <>
+                      <span>
+                        People detected:{" "}
+                        <strong>{selectedAlert.detected_count}</strong>
+                      </span>
+                      <span>
+                        Threshold:{" "}
+                        <strong>{selectedAlert.threshold}</strong>
+                      </span>
+                    </>
+                  )}
                   <span>
                     <StatusBadge status={selectedAlert.status} />
                   </span>

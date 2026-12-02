@@ -50,6 +50,33 @@ class ConnectionManager:
             ),
         )
 
+    async def notify_departments_and_admins(
+        self,
+        department_payloads: dict[int, dict],
+        admin_payload: dict,
+    ):
+        """Send each department its notification and admins one event per alert."""
+        disconnected = []
+
+        for websocket, user_info in list(self.active_connections.items()):
+            if user_info["role"] == "admin":
+                payload = admin_payload
+            elif user_info["role"] == "department":
+                payload = department_payloads.get(user_info["department_id"])
+            else:
+                continue
+
+            if payload is None:
+                continue
+
+            try:
+                await websocket.send_json(payload)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                disconnected.append(websocket)
+
+        for websocket in disconnected:
+            self.disconnect(websocket)
+
     async def notify_user_and_admins(
         self,
         user_id: int,

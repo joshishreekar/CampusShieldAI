@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 import logging
 import sys
 import threading
@@ -20,6 +21,15 @@ if str(PROJECT_ROOT) not in sys.path:
 # Run YOLO on every fifth frame to reduce CPU load.
 DETECTION_INTERVAL = 5
 
+FIRE_SMOKE_INTERVAL = 1.0
+FIRE_ALERT_CONFIRMATION_COUNT = 2
+FIRE_ALERT_CONFIRMATION_WINDOW = 3
+FIRE_ALERT_COOLDOWN = 60.0
+
+FALL_DETECTION_INTERVAL = 1.0
+FALL_PERSISTENCE_SECONDS = 2.0
+FALL_ALERT_COOLDOWN = 60.0
+
 
 class CameraSession:
     """Manages one OpenCV camera or video capture session."""
@@ -33,6 +43,12 @@ class CameraSession:
         detector=None,
         crowd_threshold: int = 5,
         crowd_alert_callback=None,
+        fire_smoke_detector=None,
+        fire_alert_callback=None,
+        fire_smoke_initialization_error=None,
+        fall_detector=None,
+        fall_alert_callback=None,
+        fall_initialization_error=None,
     ):
         self.camera_id = camera_id
         self.capture = capture
@@ -43,6 +59,28 @@ class CameraSession:
         self.person_count = 0
         self.crowd_alert_callback = crowd_alert_callback
         self.crowd_active = False
+
+        self.fire_smoke_detector = fire_smoke_detector
+        self.fire_alert_callback = fire_alert_callback
+        self.latest_fire_smoke_detections = []
+        self.fire_smoke_detection_error = fire_smoke_initialization_error
+        self.fire_smoke_frames_processed = 0
+        self.last_fire_smoke_inference_at = 0.0
+        self.fire_smoke_history = {
+            "fire": deque(maxlen=FIRE_ALERT_CONFIRMATION_WINDOW),
+            "smoke": deque(maxlen=FIRE_ALERT_CONFIRMATION_WINDOW),
+        }
+        self.fire_alert_last_sent = {}
+
+        self.fall_detector = fall_detector
+        self.fall_alert_callback = fall_alert_callback
+        self.latest_fall_detections = []
+        self.fall_detection_error = fall_initialization_error
+        self.fall_frames_processed = 0
+        self.last_fall_inference_at = 0.0
+        self.fall_candidate_since = None
+        self.fall_alert_last_sent = 0.0
+        self.fall_alert_active = False
 
         self.stop_event = threading.Event()
         self.thread = None
@@ -142,6 +180,116 @@ class CameraSession:
                         with self.lock:
                             self.detection_error = str(exc)
 
+                # Run Firewatch separately at a controlled interval.
+                now = time.monotonic()
+                if (
+                    self.fire_smoke_detector is not None
+                    and now - self.last_fire_smoke_inference_at
+                    >= FIRE_SMOKE_INTERVAL
+                ):
+                    self.last_fire_smoke_inference_at = now
+                    try:
+                        fire_detections = self.fire_smoke_detector.detect(frame)
+                        confirmed_alerts = []
+
+                        with self.lock:
+                            self.latest_fire_smoke_detections = fire_detections
+
+                            for alert_type in ("fire", "smoke"):
+                                detected_now = any(
+                                    item.get("class_name") == alert_type
+                                    for item in fire_detections
+                                )
+                                history = self.fire_smoke_history[alert_type]
+                                history.append(detected_now)
+
+                                last_sent = self.fire_alert_last_sent.get(
+                                    alert_type, 0.0
+                                )
+                                if (
+                                    sum(history) >= FIRE_ALERT_CONFIRMATION_COUNT
+                                    and now - last_sent >= FIRE_ALERT_COOLDOWN
+                                ):
+                                    self.fire_alert_last_sent[alert_type] = now
+                                    confirmed_alerts.append(alert_type)
+
+                            self.fire_smoke_detection_error = None
+                            self.fire_smoke_frames_processed += 1
+
+                        if self.fire_alert_callback:
+                            for alert_type in confirmed_alerts:
+                                try:
+                                    self.fire_alert_callback(
+                                        self.camera_id,
+                                        alert_type,
+                                        snapshot_frame=frame.copy(),
+                                    )
+                                except Exception:
+                                    logger.exception(
+                                        "Fire/smoke alert callback failed for camera %s.",
+                                        self.camera_id,
+                                    )
+
+                    except Exception as exc:
+                        with self.lock:
+                            self.fire_smoke_detection_error = str(exc)
+
+                # Run the fall model separately to limit CPU usage.
+                now = time.monotonic()
+                if (
+                    self.fall_detector is not None
+                    and now - self.last_fall_inference_at
+                    >= FALL_DETECTION_INTERVAL
+                ):
+                    self.last_fall_inference_at = now
+                    try:
+                        fall_detections = self.fall_detector.detect(frame)
+                        fallen_now = any(
+                            item.get("class_name") == "fallen_person"
+                            for item in fall_detections
+                        )
+                        send_fall_alert = False
+
+                        with self.lock:
+                            self.latest_fall_detections = fall_detections
+                            self.fall_frames_processed += 1
+                            self.fall_detection_error = None
+
+                            if fallen_now:
+                                if self.fall_candidate_since is None:
+                                    self.fall_candidate_since = now
+
+                                if (
+                                    now - self.fall_candidate_since
+                                    >= FALL_PERSISTENCE_SECONDS
+                                    and not self.fall_alert_active
+                                    and now - self.fall_alert_last_sent
+                                    >= FALL_ALERT_COOLDOWN
+                                ):
+                                    self.fall_alert_active = True
+                                    self.fall_alert_last_sent = now
+                                    send_fall_alert = True
+                            else:
+                                self.fall_candidate_since = None
+                                self.fall_alert_active = False
+
+                        if send_fall_alert and self.fall_alert_callback:
+                            try:
+                                self.fall_alert_callback(
+                                    self.camera_id,
+                                    "fall",
+                                    snapshot_frame=frame.copy(),
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Fall alert callback failed for camera %s.",
+                                    self.camera_id,
+                                )
+
+                    except Exception as exc:
+                        with self.lock:
+                            self.fall_detection_error = str(exc)
+
                 # Draw the latest available detections on a copy.
                 display_frame = frame
 
@@ -155,6 +303,30 @@ class CameraSession:
                         display_frame = self.detector.draw_detections(
                             frame,
                             detections_to_draw,
+                        )
+
+                if self.fire_smoke_detector is not None:
+                    with self.lock:
+                        fire_detections_to_draw = list(
+                            self.latest_fire_smoke_detections
+                        )
+
+                    if fire_detections_to_draw:
+                        display_frame = self.fire_smoke_detector.draw_detections(
+                            display_frame,
+                            fire_detections_to_draw,
+                        )
+
+                if self.fall_detector is not None:
+                    with self.lock:
+                        fall_detections_to_draw = list(
+                            self.latest_fall_detections
+                        )
+
+                    if fall_detections_to_draw:
+                        display_frame = self.fall_detector.draw_detections(
+                            display_frame,
+                            fall_detections_to_draw,
                         )
 
                 encoded, buffer = cv2.imencode(
@@ -238,7 +410,23 @@ class CameraSession:
                 "crowd_threshold": self.crowd_threshold,
                 "crowd_detected": (
                     self.person_count >= self.crowd_threshold
-                ),  
+                ),
+                "fire_smoke_detection_enabled": (
+                    self.fire_smoke_detector is not None
+                ),
+                "fire_smoke_detections": list(
+                    self.latest_fire_smoke_detections
+                ),
+                "fire_smoke_detection_error": (
+                    self.fire_smoke_detection_error
+                ),
+                "fire_smoke_frames_processed": (
+                    self.fire_smoke_frames_processed
+                ),
+                "fall_detection_enabled": self.fall_detector is not None,
+                "fall_detections": list(self.latest_fall_detections),
+                "fall_detection_error": self.fall_detection_error,
+                "fall_frames_processed": self.fall_frames_processed,
             }
 
 
@@ -249,6 +437,8 @@ class CameraRuntimeManager:
         self.sessions = {}
         self.lock = threading.RLock()
         self.detector = None
+        self.fire_smoke_detector = None
+        self.fall_detector = None
         self.notification_loop = None
 
     def set_notification_loop(self, loop):
@@ -262,6 +452,24 @@ class CameraRuntimeManager:
         crowd_threshold: int,
         snapshot_frame=None,
     ):
+        """Preserve the existing crowd callback interface."""
+        self._create_ai_notification(
+            camera_id=camera_id,
+            alert_type="crowd",
+            detected_count=person_count,
+            threshold=crowd_threshold,
+            snapshot_frame=snapshot_frame,
+        )
+
+    def _create_ai_notification(
+        self,
+        camera_id: int,
+        alert_type: str,
+        detected_count: int = 0,
+        threshold: int = 0,
+        snapshot_frame=None,
+    ):
+        """Save an AI safety alert and notify Security, relevant departments and admins."""
         import uuid
 
         from sqlalchemy import select
@@ -273,6 +481,26 @@ class CameraRuntimeManager:
         from app.models.department import Department
         from app.models.notification import Notification
         from app.services.websocket_manager import manager
+
+        alert_labels = {
+            "crowd": "Crowd Threshold Alert",
+            "fire": "Potential Fire Detection",
+            "smoke": "Potential Smoke Detection",
+            "fighting": "Possible Fighting Detected",
+            "electrical_hazard": "Possible Electrical Hazard",
+            "fall": "Possible Fall Detected",
+        }
+
+        concerned_department_codes = {
+            "fire": "FIRE_DISASTER",
+            "smoke": "FIRE_DISASTER",
+            "electrical_hazard": "ELECTRICAL_MAINTENANCE",
+            "fall": "HEALTH",
+        }
+
+        if alert_type not in alert_labels:
+            logger.error("Unsupported AI alert type: %s", alert_type)
+            return
 
         db = SessionLocal()
         saved_snapshot_path = None
@@ -289,12 +517,29 @@ class CameraRuntimeManager:
 
             if not camera or not security_department:
                 logger.error(
-                    "Crowd alert could not be saved: camera or "
+                    "AI alert could not be saved: camera or "
                     "active Security Department not found."
                 )
                 return
 
-            # Save the original camera frame in private storage.
+            concerned_department = None
+            concerned_code = concerned_department_codes.get(alert_type)
+
+            if concerned_code:
+                concerned_department = db.scalar(
+                    select(Department).where(
+                        Department.code == concerned_code,
+                        Department.is_active.is_(True),
+                    )
+                )
+
+                if concerned_department is None:
+                    logger.warning(
+                        "No active %s department found. "
+                        "AI alert will still be sent to Security and admins.",
+                        concerned_code,
+                    )
+
             snapshot_filename = None
 
             if snapshot_frame is not None:
@@ -302,10 +547,7 @@ class CameraRuntimeManager:
                     snapshot_directory = (
                         Path(settings.upload_dir).resolve() / "ai_alerts"
                     )
-                    snapshot_directory.mkdir(
-                        parents=True,
-                        exist_ok=True,
-                    )
+                    snapshot_directory.mkdir(parents=True, exist_ok=True)
 
                     encoded, buffer = cv2.imencode(
                         ".jpg",
@@ -333,78 +575,128 @@ class CameraRuntimeManager:
                     saved_snapshot_path = None
                     snapshot_filename = None
 
-            notification = Notification(
+            if alert_type == "crowd":
+                title = "CROWD THRESHOLD ALERT"
+                message = (
+                    f"Camera '{camera.name}' detected {detected_count} people. "
+                    f"The configured crowd threshold is {threshold}. "
+                    f"Location: {camera.location or 'Not specified'}."
+                )
+                notification_type = "crowd_alert"
+            else:
+                title = alert_labels[alert_type].upper()
+                message = (
+                    f"{alert_labels[alert_type]} reported by camera "
+                    f"'{camera.name}'. "
+                    f"Location: {camera.location or 'Not specified'}. "
+                    "This is an AI-generated potential alert and requires "
+                    "human verification."
+                )
+                notification_type = f"ai_{alert_type}_alert"
+
+            # The Security notification remains the primary AIAlert link.
+            security_notification = Notification(
                 department_id=security_department.id,
                 user_id=None,
                 incident_id=None,
-                title="CROWD THRESHOLD ALERT",
-                message=(
-                    f"Camera '{camera.name}' detected {person_count} people. "
-                    f"The configured crowd threshold is {crowd_threshold}. "
-                    f"Location: {camera.location or 'Not specified'}."
-                ),
-                notification_type="crowd_alert",
+                title=title,
+                message=message,
+                notification_type=notification_type,
                 is_read=False,
             )
-
-            db.add(notification)
+            db.add(security_notification)
             db.flush()
 
-            # Save the AI detection and its verification status.
+            department_notifications = {
+                security_department.id: security_notification,
+            }
+
+            # Create a separate database row so the concerned department
+            # can see the alert through its normal notification API.
+            if (
+                concerned_department is not None
+                and concerned_department.id != security_department.id
+            ):
+                secondary_notification = Notification(
+                    department_id=concerned_department.id,
+                    user_id=None,
+                    incident_id=None,
+                    title=title,
+                    message=message,
+                    notification_type=notification_type,
+                    is_read=False,
+                )
+                db.add(secondary_notification)
+                db.flush()
+                department_notifications[concerned_department.id] = (
+                    secondary_notification
+                )
+
             ai_alert = AIAlert(
                 camera_id=camera.id,
-                notification_id=notification.id,
-                alert_type="crowd",
-                detected_count=person_count,
-                threshold=crowd_threshold,
+                notification_id=security_notification.id,
+                alert_type=alert_type,
+                detected_count=detected_count,
+                threshold=threshold,
                 snapshot_filename=snapshot_filename,
                 status="pending",
             )
 
             db.add(ai_alert)
             db.commit()
-            db.refresh(notification)
 
-            payload = {
-                "type": "notification",
-                "event": "notification_created",
-                "notification": {
-                    "id": notification.id,
-                    "department_id": notification.department_id,
-                    "user_id": notification.user_id,
-                    "incident_id": notification.incident_id,
-                    "title": notification.title,
-                    "message": notification.message,
-                    "notification_type": notification.notification_type,
-                    "is_read": notification.is_read,
-                    "created_at": (
-                        notification.created_at.isoformat()
-                        if notification.created_at
-                        else None
-                    ),
-                },
+            for item in department_notifications.values():
+                db.refresh(item)
+
+            def build_payload(item):
+                return {
+                    "type": "notification",
+                    "event": "notification_created",
+                    "notification": {
+                        "id": item.id,
+                        "department_id": item.department_id,
+                        "user_id": item.user_id,
+                        "incident_id": item.incident_id,
+                        "title": item.title,
+                        "message": item.message,
+                        "notification_type": item.notification_type,
+                        "is_read": item.is_read,
+                        "created_at": (
+                            item.created_at.isoformat()
+                            if item.created_at
+                            else None
+                        ),
+                    },
+                }
+
+            department_payloads = {
+                department_id: build_payload(item)
+                for department_id, item in department_notifications.items()
             }
+            admin_payload = build_payload(security_notification)
 
             loop = self.notification_loop
 
             if loop and loop.is_running():
                 asyncio.run_coroutine_threadsafe(
-                    manager.notify_department_and_admins(
-                        security_department.id,
-                        payload,
+                    manager.notify_departments_and_admins(
+                        department_payloads,
+                        admin_payload,
                     ),
                     loop,
                 )
             else:
                 logger.warning(
-                    "Crowd notification saved, but WebSocket event "
+                    "AI notification saved, but WebSocket event "
                     "was not sent because the event loop is unavailable."
                 )
 
             logger.info(
-                "AI crowd alert %s saved for camera %s. Snapshot: %s",
+                "AI %s alert %s saved for camera %s. Departments notified: %s. Snapshot: %s",
+                alert_type,
                 ai_alert.id,
                 camera_id,
+                list(department_notifications.keys()),
                 snapshot_filename or "unavailable",
             )
 
@@ -420,7 +712,11 @@ class CameraRuntimeManager:
                         saved_snapshot_path,
                     )
 
-            logger.exception("Failed to create a crowd AI alert.")
+            logger.exception(
+                "Failed to create AI %s alert for camera %s.",
+                alert_type,
+                camera_id,
+            )
 
         finally:
             db.close()
@@ -434,6 +730,20 @@ class CameraRuntimeManager:
             self.detector = YOLODetector()
 
         return self.detector
+
+    def _get_fire_smoke_detector(self):
+        """Load one shared Firewatch model for all active camera sessions."""
+        if self.fire_smoke_detector is None:
+            from ai_engine.detectors.fire_smoke_detector import FireSmokeDetector
+            self.fire_smoke_detector = FireSmokeDetector()
+        return self.fire_smoke_detector
+
+    def _get_fall_detector(self):
+        """Load one shared experimental fall model for all cameras."""
+        if self.fall_detector is None:
+            from ai_engine.detectors.fall_detector import FallDetector
+            self.fall_detector = FallDetector()
+        return self.fall_detector
 
     def _open_sample_video(self, source_uri: str):
         if not source_uri or not source_uri.strip():
@@ -531,8 +841,26 @@ class CameraRuntimeManager:
                 existing.set_crowd_threshold(crowd_threshold)
                 return existing.get_status()
 
-            # Load YOLO before starting the camera session.
+            # Load the existing person detector first.
             detector = self._get_detector()
+
+            # Keep camera capture available if Firewatch cannot initialize.
+            fire_smoke_initialization_error = None
+            try:
+                fire_smoke_detector = self._get_fire_smoke_detector()
+            except Exception as exc:
+                fire_smoke_detector = None
+                fire_smoke_initialization_error = str(exc)
+                logger.exception("Could not initialize Firewatch detector.")
+
+            # Keep camera capture available if the experimental fall model fails.
+            fall_initialization_error = None
+            try:
+                fall_detector = self._get_fall_detector()
+            except Exception as exc:
+                fall_detector = None
+                fall_initialization_error = str(exc)
+                logger.exception("Could not initialize fall detector.")
 
             if source_type == "webcam":
                 if device_index is None:
@@ -569,6 +897,14 @@ class CameraRuntimeManager:
                 detector=detector,
                 crowd_threshold=crowd_threshold,
                 crowd_alert_callback=self._create_crowd_notification,
+                fire_smoke_detector=fire_smoke_detector,
+                fire_alert_callback=self._create_ai_notification,
+                fire_smoke_initialization_error=(
+                    fire_smoke_initialization_error
+                ),
+                fall_detector=fall_detector,
+                fall_alert_callback=self._create_ai_notification,
+                fall_initialization_error=fall_initialization_error,
             )
 
             self.sessions[camera_id] = session
@@ -634,6 +970,16 @@ class CameraRuntimeManager:
                 "person_count": 0,
                 "crowd_threshold": crowd_threshold,
                 "crowd_detected": False,
+                "fire_smoke_detection_enabled": (
+                    self.fire_smoke_detector is not None
+                ),
+                "fire_smoke_detections": [],
+                "fire_smoke_detection_error": None,
+                "fire_smoke_frames_processed": 0,
+                "fall_detection_enabled": self.fall_detector is not None,
+                "fall_detections": [],
+                "fall_detection_error": None,
+                "fall_frames_processed": 0,
             }
 
         session.set_crowd_threshold(crowd_threshold)
