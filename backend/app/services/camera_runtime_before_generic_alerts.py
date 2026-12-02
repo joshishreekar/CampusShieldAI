@@ -1,0 +1,659 @@
+import asyncio
+import logging
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import cv2
+logger = logging.getLogger(__name__)
+
+# CampusShield project root / sample_videos
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+SAMPLE_VIDEO_DIR = (PROJECT_ROOT / "sample_videos").resolve()
+
+# Make the project-root ai_engine package available to the backend.
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+# Run YOLO on every fifth frame to reduce CPU load.
+DETECTION_INTERVAL = 5
+
+
+class CameraSession:
+    """Manages one OpenCV camera or video capture session."""
+
+    def __init__(
+        self,
+        camera_id: int,
+        capture,
+        source_type: str = "webcam",
+        frame_interval: float = 0,
+        detector=None,
+        crowd_threshold: int = 5,
+        crowd_alert_callback=None,
+    ):
+        self.camera_id = camera_id
+        self.capture = capture
+        self.source_type = source_type
+        self.frame_interval = frame_interval
+        self.detector = detector
+        self.crowd_threshold = crowd_threshold
+        self.person_count = 0
+        self.crowd_alert_callback = crowd_alert_callback
+        self.crowd_active = False
+
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.lock = threading.RLock()
+
+        self.status = "starting"
+        self.error = None
+        self.completion_message = None
+        self.frames_read = 0
+        self.last_frame_at = None
+        self.latest_frame = None
+
+        self.latest_detections = []
+        self.detection_error = None
+        self.detection_frames_processed = 0
+
+    def start(self):
+        self.thread = threading.Thread(
+            target=self._capture_loop,
+            name=f"campusshield-camera-{self.camera_id}",
+            daemon=True,
+        )
+        self.thread.start()
+
+    def _capture_loop(self):
+        next_frame_at = time.monotonic()
+
+        try:
+            while not self.stop_event.is_set():
+                success, frame = self.capture.read()
+
+                if not success:
+                    if not self.stop_event.is_set():
+                        with self.lock:
+                            if self.source_type == "sample_video":
+                                self.completion_message = (
+                                    "Sample CCTV video playback completed."
+                                )
+                            else:
+                                self.error = (
+                                    "Camera stopped returning frames."
+                                )
+                    break
+
+                # Run YOLO periodically instead of on every frame.
+                if (
+                    self.detector is not None
+                    and self.frames_read % DETECTION_INTERVAL == 0
+                ):
+                    try:
+                        detections = self.detector.detect(frame)
+
+                        crowd_alert_data = None
+
+                        with self.lock:
+                            self.latest_detections = detections
+
+                            # Count only YOLO detections classified as people.
+                            self.person_count = sum(
+                                1
+                                for detection in detections
+                                if detection.get("class_name") == "person"
+                            )
+
+                            # Trigger only once when the threshold is crossed.
+                            if (
+                                self.person_count >= self.crowd_threshold
+                                and not self.crowd_active
+                            ):
+                                self.crowd_active = True
+                                crowd_alert_data = (
+                                self.camera_id,
+                                self.person_count,
+                                self.crowd_threshold,
+                                frame.copy(),
+                            )
+
+                            # Reset when the crowd count falls below threshold.
+                            elif self.person_count < self.crowd_threshold:
+                                self.crowd_active = False
+
+                            self.detection_error = None
+                            self.detection_frames_processed += 1
+
+                        # Save and broadcast the alert outside the session lock.
+                        if crowd_alert_data and self.crowd_alert_callback:
+                            try:
+                                self.crowd_alert_callback(*crowd_alert_data)
+                            except Exception:
+                                logger.exception(
+                                    "Crowd alert callback failed for camera %s.",
+                                    self.camera_id,
+                                )
+
+                    except Exception as exc:
+                        # A detection failure must not stop camera capture.
+                        with self.lock:
+                            self.detection_error = str(exc)
+
+                # Draw the latest available detections on a copy.
+                display_frame = frame
+
+                if self.detector is not None:
+                    with self.lock:
+                        detections_to_draw = list(
+                            self.latest_detections
+                        )
+
+                    if detections_to_draw:
+                        display_frame = self.detector.draw_detections(
+                            frame,
+                            detections_to_draw,
+                        )
+
+                encoded, buffer = cv2.imencode(
+                    ".jpg",
+                    display_frame,
+                    [cv2.IMWRITE_JPEG_QUALITY, 80],
+                )
+
+                if not encoded:
+                    with self.lock:
+                        self.error = "Unable to encode camera frame."
+                    continue
+
+                with self.lock:
+                    self.latest_frame = buffer.tobytes()
+                    self.frames_read += 1
+                    self.last_frame_at = datetime.now(
+                        timezone.utc
+                    ).isoformat()
+                    self.status = "online"
+                    self.error = None
+
+                # Preserve the sample video's playback speed.
+                if self.source_type == "sample_video":
+                    next_frame_at += self.frame_interval
+                    delay = next_frame_at - time.monotonic()
+
+                    if delay > 0:
+                        self.stop_event.wait(delay)
+                    else:
+                        next_frame_at = time.monotonic()
+
+        except Exception as exc:
+            with self.lock:
+                self.error = str(exc)
+
+        finally:
+            self.capture.release()
+
+            with self.lock:
+                self.status = "offline"
+                self.latest_frame = None
+
+    def stop(self):
+        self.stop_event.set()
+
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=5)
+
+        return not (self.thread and self.thread.is_alive())
+
+    def get_latest_frame(self):
+        with self.lock:
+            return self.latest_frame
+    
+    def set_crowd_threshold(self, crowd_threshold: int):
+        with self.lock:
+            self.crowd_threshold = crowd_threshold
+
+    def get_status(self):
+        with self.lock:
+            return {
+                "camera_id": self.camera_id,
+                "status": self.status,
+                "frames_read": self.frames_read,
+                "last_frame_at": self.last_frame_at,
+                "error": self.error,
+                "completion_message": self.completion_message,
+                "running": bool(
+                    self.thread and self.thread.is_alive()
+                ),
+                "has_frame": self.latest_frame is not None,
+                "detection_enabled": self.detector is not None,
+                "detection_count": len(self.latest_detections),
+                "detections": list(self.latest_detections),
+                "detection_error": self.detection_error,
+                "detection_frames_processed": (
+                    self.detection_frames_processed
+                ),
+                "person_count": self.person_count,
+                "crowd_threshold": self.crowd_threshold,
+                "crowd_detected": (
+                    self.person_count >= self.crowd_threshold
+                ),  
+            }
+
+
+class CameraRuntimeManager:
+    """Keeps track of active camera and video sessions."""
+
+    def __init__(self):
+        self.sessions = {}
+        self.lock = threading.RLock()
+        self.detector = None
+        self.notification_loop = None
+
+    def set_notification_loop(self, loop):
+        self.notification_loop = loop
+
+
+    def _create_crowd_notification(
+        self,
+        camera_id: int,
+        person_count: int,
+        crowd_threshold: int,
+        snapshot_frame=None,
+    ):
+        import uuid
+
+        from sqlalchemy import select
+
+        from app.core.config import settings
+        from app.db.session import SessionLocal
+        from app.models.ai_alert import AIAlert
+        from app.models.camera_source import CameraSource
+        from app.models.department import Department
+        from app.models.notification import Notification
+        from app.services.websocket_manager import manager
+
+        db = SessionLocal()
+        saved_snapshot_path = None
+
+        try:
+            camera = db.get(CameraSource, camera_id)
+
+            security_department = db.scalar(
+                select(Department).where(
+                    Department.code == "SECURITY",
+                    Department.is_active.is_(True),
+                )
+            )
+
+            if not camera or not security_department:
+                logger.error(
+                    "Crowd alert could not be saved: camera or "
+                    "active Security Department not found."
+                )
+                return
+
+            # Save the original camera frame in private storage.
+            snapshot_filename = None
+
+            if snapshot_frame is not None:
+                try:
+                    snapshot_directory = (
+                        Path(settings.upload_dir).resolve() / "ai_alerts"
+                    )
+                    snapshot_directory.mkdir(
+                        parents=True,
+                        exist_ok=True,
+                    )
+
+                    encoded, buffer = cv2.imencode(
+                        ".jpg",
+                        snapshot_frame,
+                        [cv2.IMWRITE_JPEG_QUALITY, 90],
+                    )
+
+                    if encoded:
+                        snapshot_filename = f"{uuid.uuid4().hex}.jpg"
+                        saved_snapshot_path = (
+                            snapshot_directory / snapshot_filename
+                        )
+                        saved_snapshot_path.write_bytes(buffer.tobytes())
+                    else:
+                        logger.warning(
+                            "Could not encode AI snapshot for camera %s.",
+                            camera_id,
+                        )
+
+                except Exception:
+                    logger.exception(
+                        "AI snapshot storage failed for camera %s.",
+                        camera_id,
+                    )
+                    saved_snapshot_path = None
+                    snapshot_filename = None
+
+            notification = Notification(
+                department_id=security_department.id,
+                user_id=None,
+                incident_id=None,
+                title="CROWD THRESHOLD ALERT",
+                message=(
+                    f"Camera '{camera.name}' detected {person_count} people. "
+                    f"The configured crowd threshold is {crowd_threshold}. "
+                    f"Location: {camera.location or 'Not specified'}."
+                ),
+                notification_type="crowd_alert",
+                is_read=False,
+            )
+
+            db.add(notification)
+            db.flush()
+
+            # Save the AI detection and its verification status.
+            ai_alert = AIAlert(
+                camera_id=camera.id,
+                notification_id=notification.id,
+                alert_type="crowd",
+                detected_count=person_count,
+                threshold=crowd_threshold,
+                snapshot_filename=snapshot_filename,
+                status="pending",
+            )
+
+            db.add(ai_alert)
+            db.commit()
+            db.refresh(notification)
+
+            payload = {
+                "type": "notification",
+                "event": "notification_created",
+                "notification": {
+                    "id": notification.id,
+                    "department_id": notification.department_id,
+                    "user_id": notification.user_id,
+                    "incident_id": notification.incident_id,
+                    "title": notification.title,
+                    "message": notification.message,
+                    "notification_type": notification.notification_type,
+                    "is_read": notification.is_read,
+                    "created_at": (
+                        notification.created_at.isoformat()
+                        if notification.created_at
+                        else None
+                    ),
+                },
+            }
+
+            loop = self.notification_loop
+
+            if loop and loop.is_running():
+                asyncio.run_coroutine_threadsafe(
+                    manager.notify_department_and_admins(
+                        security_department.id,
+                        payload,
+                    ),
+                    loop,
+                )
+            else:
+                logger.warning(
+                    "Crowd notification saved, but WebSocket event "
+                    "was not sent because the event loop is unavailable."
+                )
+
+            logger.info(
+                "AI crowd alert %s saved for camera %s. Snapshot: %s",
+                ai_alert.id,
+                camera_id,
+                snapshot_filename or "unavailable",
+            )
+
+        except Exception:
+            db.rollback()
+
+            if saved_snapshot_path and saved_snapshot_path.exists():
+                try:
+                    saved_snapshot_path.unlink()
+                except OSError:
+                    logger.exception(
+                        "Could not remove orphan AI snapshot: %s",
+                        saved_snapshot_path,
+                    )
+
+            logger.exception("Failed to create a crowd AI alert.")
+
+        finally:
+            db.close()
+
+    def _get_detector(self):
+        """Load the YOLO model once and reuse it across camera sessions."""
+
+        if self.detector is None:
+            from ai_engine.detectors.yolo_detector import YOLODetector
+
+            self.detector = YOLODetector()
+
+        return self.detector
+
+    def _open_sample_video(self, source_uri: str):
+        if not source_uri or not source_uri.strip():
+            raise ValueError("Sample video path is required.")
+
+        relative_path = Path(source_uri.strip().replace("\\", "/"))
+
+        if relative_path.is_absolute():
+            raise ValueError("Sample video path must be relative.")
+
+        try:
+            video_path = (PROJECT_ROOT / relative_path).resolve()
+        except (OSError, ValueError) as exc:
+            raise ValueError("Invalid sample video path.") from exc
+
+        # The resolved file must remain inside the approved folder.
+        if not video_path.is_relative_to(SAMPLE_VIDEO_DIR):
+            raise ValueError(
+                "Sample videos must be inside the sample_videos folder."
+            )
+
+        if video_path.suffix.lower() != ".mp4":
+            raise ValueError("Only MP4 sample videos are supported.")
+
+        if not video_path.is_file():
+            raise RuntimeError(
+                f"Sample video file not found: {relative_path}"
+            )
+
+        capture = cv2.VideoCapture(str(video_path))
+
+        if not capture.isOpened():
+            capture.release()
+            raise RuntimeError(
+                "Unable to open the sample CCTV video."
+            )
+
+        fps = capture.get(cv2.CAP_PROP_FPS)
+
+        if fps <= 0 or fps > 120:
+            fps = 25.0
+
+        return capture, 1.0 / fps
+
+    def _open_ip_camera(self, source_uri: str):
+        if not source_uri or not source_uri.strip():
+            raise ValueError("IP camera stream URL is required.")
+
+        stream_url = source_uri.strip()
+
+        try:
+            capture = cv2.VideoCapture(
+                stream_url,
+                cv2.CAP_FFMPEG,
+                [
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
+                ],
+            )
+        except cv2.error as exc:
+            raise RuntimeError(
+                "OpenCV could not initialize the IP camera stream."
+            ) from exc
+
+        if not capture.isOpened():
+            capture.release()
+            raise RuntimeError(
+                "Unable to connect to the IP camera. "
+                "Check the stream URL, network connection and camera availability."
+            )
+
+        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        return capture, 0
+
+    def start_camera(
+        self,
+        camera_id: int,
+        source_type: str,
+        device_index: int | None = None,
+        source_uri: str | None = None,
+        crowd_threshold: int = 5,
+    ):
+        if source_type not in ("webcam", "sample_video", "ip_camera"):
+            raise ValueError("Unsupported camera source type.")
+
+        with self.lock:
+            existing = self.sessions.get(camera_id)
+
+            if (
+                existing
+                and existing.thread
+                and existing.thread.is_alive()
+            ):
+                existing.set_crowd_threshold(crowd_threshold)
+                return existing.get_status()
+
+            # Load YOLO before starting the camera session.
+            detector = self._get_detector()
+
+            if source_type == "webcam":
+                if device_index is None:
+                    raise ValueError(
+                        "Webcam device index is required."
+                    )
+
+                capture = cv2.VideoCapture(device_index)
+
+                if not capture.isOpened():
+                    capture.release()
+                    raise RuntimeError(
+                        f"Unable to open webcam device {device_index}."
+                    )
+
+                capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                frame_interval = 0
+
+            elif source_type == "sample_video":
+                capture, frame_interval = self._open_sample_video(
+                    source_uri
+                )
+
+            else:
+                capture, frame_interval = self._open_ip_camera(
+                    source_uri
+                )
+
+            session = CameraSession(
+                camera_id=camera_id,
+                capture=capture,
+                source_type=source_type,
+                frame_interval=frame_interval,
+                detector=detector,
+                crowd_threshold=crowd_threshold,
+                crowd_alert_callback=self._create_crowd_notification,
+            )
+
+            self.sessions[camera_id] = session
+            session.start()
+
+        # Give the capture thread a short opportunity to read its first frame.
+        deadline = time.monotonic() + 2
+
+        while time.monotonic() < deadline:
+            result = session.get_status()
+
+            if result["frames_read"] > 0 or not result["running"]:
+                break
+
+            time.sleep(0.05)
+
+        return session.get_status()
+
+    def stop_camera(self, camera_id: int):
+        with self.lock:
+            session = self.sessions.get(camera_id)
+
+        if not session:
+            return {
+                "camera_id": camera_id,
+                "status": "offline",
+                "running": False,
+                "has_frame": False,
+                "stopped": True,
+                "message": "Camera is not running.",
+            }
+
+        stopped = session.stop()
+
+        result = session.get_status()
+        result["stopped"] = stopped
+
+        return result
+
+    def get_status(
+        self,
+        camera_id: int,
+        crowd_threshold: int = 5,
+    ):
+        with self.lock:
+            session = self.sessions.get(camera_id)
+
+        if not session:
+            return {
+                "camera_id": camera_id,
+                "status": "offline",
+                "frames_read": 0,
+                "last_frame_at": None,
+                "error": None,
+                "completion_message": None,
+                "running": False,
+                "has_frame": False,
+                "detection_enabled": self.detector is not None,
+                "detection_count": 0,
+                "detections": [],
+                "detection_error": None,
+                "detection_frames_processed": 0,
+                "person_count": 0,
+                "crowd_threshold": crowd_threshold,
+                "crowd_detected": False,
+            }
+
+        session.set_crowd_threshold(crowd_threshold)
+        return session.get_status()
+
+    def get_latest_frame(self, camera_id: int):
+        with self.lock:
+            session = self.sessions.get(camera_id)
+
+        if not session:
+            return None
+
+        return session.get_latest_frame()
+
+    def stop_all(self):
+        with self.lock:
+            sessions = list(self.sessions.values())
+
+        for session in sessions:
+            session.stop()
+
+
+camera_runtime = CameraRuntimeManager()
