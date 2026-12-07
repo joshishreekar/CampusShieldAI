@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ShieldCheck,
   LayoutDashboard,
@@ -1386,6 +1386,148 @@ export default function Dashboard() {
   const { user, logout } = useAuth();
   const { lastMessage } = useWebSocket();
   const role = user?.role;
+  const [notificationSoundEnabled, setNotificationSoundEnabled] =
+  useState(false);
+
+const audioContextRef = useRef(null);
+
+const notificationAudioRef = useRef(null);
+const processedNotificationRef = useRef(null);
+useEffect(() => {
+  notificationAudioRef.current = new Audio(
+    "/sounds/notification.mp3"
+  );
+
+  notificationAudioRef.current.volume = 0.9;
+
+  return () => {
+    notificationAudioRef.current?.pause();
+    notificationAudioRef.current = null;
+  };
+}, []);
+
+const toggleNotificationSound = async () => {
+  const AudioContextClass =
+    window.AudioContext || window.webkitAudioContext;
+
+  if (!AudioContextClass) {
+    alert("Notification sound is not supported by this browser.");
+    return;
+  }
+
+  if (!notificationSoundEnabled) {
+    try {
+      if (!audioContextRef.current) {
+        audioContextRef.current = new AudioContextClass();
+      }
+
+      await audioContextRef.current.resume();
+      setNotificationSoundEnabled(true);
+      localStorage.setItem("campusshield_notification_sound", "true");
+    } catch (error) {
+      console.error("Unable to enable notification sound:", error);
+    }
+  } else {
+    setNotificationSoundEnabled(false);
+    localStorage.setItem("campusshield_notification_sound", "false");
+  }
+};
+
+useEffect(() => {
+  if (lastMessage?.type !== "notification") {
+    return;
+  }
+
+  // Prevent replaying the same notification when the toggle changes.
+  if (processedNotificationRef.current === lastMessage) {
+    return;
+  }
+
+  // Mark it processed even when sound is OFF.
+  processedNotificationRef.current = lastMessage;
+
+  if (!notificationSoundEnabled) {
+    return;
+  }
+
+  const notification = lastMessage.notification || {};
+
+  console.log("FULL WEBSOCKET MESSAGE:", lastMessage);
+  console.log("NOTIFICATION DETAILS:", notification);
+
+  const notificationDetails = [
+    notification.notification_type,
+    notification.title,
+    notification.message,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  const isEmergency =
+    notificationDetails.includes("emergency_sos") ||
+    notificationDetails.includes("emergency sos") ||
+    notificationDetails.includes("sos");
+
+  const isFireOrSmoke =
+    /\b(fire|smoke)\b/.test(notificationDetails);
+
+  if (isEmergency || isFireOrSmoke) {
+    const audio = notificationAudioRef.current;
+
+    if (!audio) return;
+
+    audio.pause();
+    audio.currentTime = 0;
+
+    audio.play().catch((error) => {
+      console.error("Emergency sound playback failed:", error);
+    });
+
+    return;
+  }
+
+  // Original single beep for all other notifications.
+  const audioContext = audioContextRef.current;
+
+  if (!audioContext || audioContext.state !== "running") {
+    return;
+  }
+
+  try {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(
+      880,
+      audioContext.currentTime
+    );
+
+    gain.gain.setValueAtTime(
+      0.0001,
+      audioContext.currentTime
+    );
+
+    gain.gain.exponentialRampToValueAtTime(
+      0.12,
+      audioContext.currentTime + 0.02
+    );
+
+    gain.gain.exponentialRampToValueAtTime(
+      0.0001,
+      audioContext.currentTime + 0.18
+    );
+
+    oscillator.connect(gain);
+    gain.connect(audioContext.destination);
+
+    oscillator.start();
+    oscillator.stop(audioContext.currentTime + 0.2);
+  } catch (error) {
+    console.error("Notification sound failed:", error);
+  }
+}, [lastMessage, notificationSoundEnabled]);
 
   const [activeSection, setActiveSection] = useState("dashboard");
 
@@ -1489,6 +1631,22 @@ const menuItems =
       activeSection={activeSection}
       onNavigate={setActiveSection}
     >
+      <div className="mb-4 flex justify-end">
+  <button
+    type="button"
+    onClick={toggleNotificationSound}
+    aria-pressed={notificationSoundEnabled}
+    className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
+      notificationSoundEnabled
+        ? "bg-green-100 text-green-800 hover:bg-green-200"
+        : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+    }`}
+  >
+    {notificationSoundEnabled
+      ? "🔔 Notification Sound On"
+      : "🔕 Enable Notification Sound"}
+  </button>
+</div>
       {activeSection === "dashboard" ? (
         <Overview
           config={config}
