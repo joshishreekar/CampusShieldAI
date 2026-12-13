@@ -38,6 +38,9 @@ def get_notification_scope(current_user):
 
 
 def get_recipient_scope(current_user):
+    if current_user.role == "admin":
+        return None
+
     if current_user.role == "department":
         return Notification.department_id == current_user.department_id
 
@@ -99,12 +102,14 @@ def mark_notification_as_read(
 ):
     scope = get_recipient_scope(current_user)
 
-    notification = db.scalar(
-        select(Notification).where(
-            Notification.id == notification_id,
-            scope,
-        )
+    query = select(Notification).where(
+        Notification.id == notification_id
     )
+
+    if scope is not None:
+        query = query.where(scope)
+
+    notification = db.scalar(query)
 
     if not notification:
         raise HTTPException(

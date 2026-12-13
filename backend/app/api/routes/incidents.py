@@ -125,7 +125,7 @@ def create_incident(
 
         # Only high-confidence recommendations are assigned automatically.
         if (
-            recommendation["confidence_level"] == "high"
+            recommendation["confidence_level"] in ("medium", "high")
             and recommendation["department_id"] is not None
             and not recommendation["requires_manual_review"]
         ):
