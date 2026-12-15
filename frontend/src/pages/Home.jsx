@@ -119,6 +119,9 @@ export default function Home() {
               <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">
                 Campus Safety System
               </p>
+              <span className="text-xs font-extrabold uppercase tracking-[0.22em] text-blue-700">
+               Developed by Shreekar Joshi
+              </span>
             </div>
           </Link>
 

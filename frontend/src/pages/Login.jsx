@@ -64,6 +64,7 @@ export default function Login() {
             <h1 className="text-2xl font-bold">CampusShield</h1>
             <p className="text-xs text-blue-200">
               Campus Safety Management
+              | Designed By LKJ Studio
             </p>
           </div>
         </div>

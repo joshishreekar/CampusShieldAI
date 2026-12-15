@@ -67,6 +67,9 @@ export default function DashboardLayout({
               <p className="text-xs text-blue-200">
                 Campus Safety Management
               </p>
+              <p className="text-xs text-blue-200">
+                Developed by Shreekar Joshi
+              </p>
             </div>
           </div>
 
@@ -153,7 +156,10 @@ export default function DashboardLayout({
 
           <footer className="px-6 pb-6 text-center text-xs text-slate-400">
             CampusShield · AI-Powered Campus Emergency & Safety Management System
+            <br />
+            © 2026 Shreekar Joshi. All Rights Reserved.
           </footer>
+          
         </main>
 
       </div>
