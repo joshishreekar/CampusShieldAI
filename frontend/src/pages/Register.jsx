@@ -89,9 +89,11 @@ export default function Register() {
       <div className="mx-auto max-w-xl">
 
         <div className="mb-7 text-center">
-          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-950 text-white">
-            <ShieldCheck size={30} />
-          </div>
+         <img
+  src="/favicon.png"
+  alt="CampusShield AI Joshi"
+  className="mx-auto mb-3 h-16 w-16 rounded-xl object-contain"
+/>
 
           <h1 className="text-2xl font-bold text-slate-950">
             CampusShield

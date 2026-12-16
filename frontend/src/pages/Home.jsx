@@ -109,9 +109,11 @@ export default function Home() {
       <header className="sticky top-0 z-50 border-b border-slate-200/70 bg-white/90 backdrop-blur-xl">
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-5 sm:px-8 lg:px-10">
           <Link to="/" onClick={closeMenu} className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-950 text-white shadow-lg shadow-blue-950/20">
-              <ShieldCheck size={26} />
-            </div>
+            <img
+  src="/favicon.png"
+  alt="CampusShield AI Joshi Logo"
+  className="h-14 w-14 rounded-xl object-contain"
+/>
             <div>
               <p className="text-xl font-extrabold tracking-tight text-blue-950">
                 CampusShield

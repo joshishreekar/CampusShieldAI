@@ -1,7 +1,6 @@
 
 import { useState } from "react";
 import {
-  ShieldCheck,
   Menu,
   X,
   LogOut,
@@ -31,9 +30,11 @@ export default function DashboardLayout({
       {/* Mobile header */}
       <header className="sticky top-0 z-30 flex items-center justify-between border-b bg-white px-4 py-3 lg:hidden">
         <div className="flex items-center gap-2">
-          <div className="rounded-lg bg-blue-950 p-2 text-white">
-            <ShieldCheck size={22} />
-          </div>
+          <img
+  src="/favicon.png"
+  alt="CampusShield AI Joshi"
+  className="h-11 w-11 rounded-lg object-contain"
+/>
           <span className="text-lg font-bold text-slate-950">
             CampusShield
           </span>
@@ -58,9 +59,11 @@ export default function DashboardLayout({
         >
           {/* Logo */}
           <div className="flex items-center gap-3 border-b border-white/10 px-6 py-6">
-            <div className="rounded-xl bg-white/10 p-2.5">
-              <ShieldCheck size={27} />
-            </div>
+            <img
+  src="/favicon.png"
+  alt="CampusShield AI Joshi"
+  className="h-14 w-14 rounded-xl object-contain"
+/>
 
             <div>
               <h1 className="text-xl font-bold">CampusShield</h1>
