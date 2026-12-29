@@ -283,3 +283,159 @@ CampusShield AI follows a full-stack architecture with separate frontend, backen
                          v
                ALERT VERIFICATION
                & INCIDENT RESPONSE
+```
+
+---
+
+# ⚙️ Requirements
+
+To run CampusShield AI locally, install the following software:
+
+| Software | Recommended Version |
+|---|---|
+| Python | 3.13 |
+| Node.js | 20+ |
+| npm | Included with Node.js |
+| PostgreSQL | 15+ |
+| Git | Latest version (optional) |
+| Visual Studio Code | Latest version (optional) |
+
+### Additional Requirements
+- Windows 10 or Windows 11
+- Internet connection for initial package installation
+- Sufficient RAM and storage for backend, frontend, database, and AI models
+- Webcam, sample video, or compatible CCTV stream for camera monitoring
+
+---
+
+# 🚀 Quick Start on Windows
+
+Follow these steps to run CampusShield AI locally.
+
+## 1. Clone the Repository
+
+Open CMD or PowerShell:
+
+```cmd
+git clone https://github.com/joshishreekar/CampusShieldAI.git
+cd CampusShieldAI
+```
+
+Alternatively, download the repository as a ZIP from GitHub and extract it.
+
+## 2. Configure PostgreSQL
+
+1. Install PostgreSQL.
+2. Open pgAdmin or PostgreSQL SQL Shell.
+3. Create a database named `campusshield`.
+
+```sql
+CREATE DATABASE campusshield;
+```
+
+4. Note your PostgreSQL username and password.
+
+## 3. Configure the Backend
+
+Open a new CMD terminal:
+
+```cmd
+cd /d E:\Project\CampusShield\backend
+copy .env.example .env
+```
+
+Edit `backend\.env` and configure `DATABASE_URL` with your PostgreSQL credentials.
+
+Example:
+
+```env
+DATABASE_URL=postgresql://postgres:YOUR_PASSWORD@localhost:5432/campusshield
+```
+
+Replace `YOUR_PASSWORD` with your actual PostgreSQL password.
+
+## 4. Install Backend Requirements
+
+```cmd
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+## 5. Start the Backend
+
+```cmd
+uvicorn app.main:app --reload
+```
+
+Backend: http://127.0.0.1:8000
+
+Keep this terminal running.
+
+## 6. Configure and Install Frontend
+
+Open a second CMD terminal:
+
+```cmd
+cd /d E:\Project\CampusShield\frontend
+copy .env.example .env
+npm install
+```
+
+Check the frontend environment configuration and ensure the API URL points to your running backend.
+
+## 7. Start the Frontend
+
+```cmd
+npm run dev
+```
+
+Frontend: http://localhost:5173
+
+Open the frontend URL in your browser.
+
+**Note:** Keep both backend and frontend terminals running while using the application.
+
+---
+
+# 📡 Backend API Documentation
+
+CampusShield AI uses FastAPI to provide REST API endpoints for authentication, incident management, notifications, CCTV monitoring, and other application functionalities.
+
+Once the backend is running, access the following:
+
+| Resource | URL |
+|---|---|
+| Backend API | http://127.0.0.1:8000 |
+| Swagger API Documentation | http://127.0.0.1:8000/docs |
+| Health Check | http://127.0.0.1:8000/health |
+
+### Swagger UI
+
+FastAPI Swagger UI allows developers to:
+
+- View available API endpoints
+- Inspect request and response formats
+- Test API operations
+- Understand backend functionality
+- Verify API responses during development
+
+---
+
+# 🪟 Windows Helper Scripts
+
+The repository includes helper scripts to simplify setup and execution.
+
+| Script | Purpose |
+|---|---|
+| `scripts\setup_backend.bat` | Creates the backend virtual environment and installs requirements |
+| `scripts\run_backend.bat` | Starts the FastAPI backend |
+| `scripts\setup_frontend.bat` | Installs frontend dependencies |
+| `scripts\run_frontend.bat` | Starts the Vite frontend |
+
+Run the scripts from the extracted project folder.
+
+Configure `backend\.env` before starting the backend.
+
+---
