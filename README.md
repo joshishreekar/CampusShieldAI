@@ -14,6 +14,10 @@ It combines full-stack web development, database management, computer vision, an
 
 ---
 
+## Visit LinkedIn post to watch Demonstration Video: https://lnkd.in/p/gBeUmCUn
+
+---
+
 ## 🎯 Project Objectives
 
 - Improve campus safety through centralized incident management.
