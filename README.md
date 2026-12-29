@@ -2,6 +2,9 @@
 ## AI-Powered Campus Emergency & Safety Management System
 
 🏆 **Achievement: Secured First Place in the 5th Semester CSE Mini Project**
+**First Place Certificate**
+
+![Emergency SOS](screenshots/Certificate.jpeg)
 
 CampusShield AI is an intelligent campus safety and incident management platform designed to improve campus security through emergency reporting, incident management, AI-powered CCTV monitoring, and automated alert notifications.
 
