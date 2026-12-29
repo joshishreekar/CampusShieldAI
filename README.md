@@ -156,7 +156,7 @@ AI-generated alerts are treated as potential incidents and can be reviewed by au
 
 **AI Alert Verification Screenshot**
 
-![AI Alert Verification](screenshots/AI%20Alert%20verification.png)
+![AI Alert Verification](screenshots/AI%20Alert%20Verification.png)
 
 ### Sound and Emergency Audio Alerts
 
